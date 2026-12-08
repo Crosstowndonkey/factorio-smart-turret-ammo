@@ -179,6 +179,7 @@ local function candidates_for(turret)
 end
 
 local keep_cache -- (declared with amount_to_keep, below)
+local maintain_open_panels -- defined with the panel
 local function reset_caches()
   candidate_cache = {}
   allowed_cache = {}
@@ -318,13 +319,40 @@ local function cancel_request(unit)
   if p.proxy.valid then p.proxy.destroy() end
 end
 
+-- Keep the allowed entries in a refill someone else created. A swap's removal steps can depend on
+-- which ammo is arriving, so this only edits insertion plans without removals.
+local function withdraw_blocked_refill(unit, p)
+  local plan = p.proxy.insert_plan
+  local allowed = {}
+  for _, entry in ipairs(plan) do
+    local item = prototypes.item[entry.id.name]
+    if not (item and item.type == "ammo") then return end
+    if ammo_score(entry.id.name) then table.insert(allowed, entry) end
+  end
+  if #allowed == #plan then return end
+  if #allowed == 0 then return cancel_request(unit) end
+  p.proxy.insert_plan = allowed
+  if not ammo_score(p.name) then
+    -- Move the reservation to the first item still requested, keeping the request's age.
+    reserve(p.supply, p.key, -p.remaining)
+    p.name = allowed[1].id.name
+    p.quality = allowed[1].id.quality or "normal"
+    p.key = item_key(p.name, p.quality)
+    p.remaining = 0
+  end
+  update_request(p)
+end
+
 -- A rule change can come while robots are already carrying ammo. Withdraw the request now.
 local function withdraw_blocked_requests()
   for unit, p in pairs(storage.pending) do
-    if p.proxy.valid and not ammo_score(p.name) then
-      local requests = p.proxy.item_requests
-      -- An adopted proxy can also contain other ammo that still needs to be delivered.
-      if #requests == 1 and requests[1].name == p.name then cancel_request(unit) end
+    if p.proxy.valid then
+      if #p.proxy.removal_plan == 0 then
+        withdraw_blocked_refill(unit, p)
+      elseif not ammo_score(p.name) then
+        local requests = p.proxy.item_requests
+        if #requests == 1 and requests[1].name == p.name then cancel_request(unit) end
+      end
     end
   end
 end
@@ -743,6 +771,7 @@ script.on_configuration_changed(function()
   scan_all()
   adopt_open_requests()
   log_unscored()
+  maintain_open_panels(true)
 end)
 
 script.on_event(defines.events.on_runtime_mod_setting_changed, function(e)
@@ -751,6 +780,7 @@ script.on_event(defines.events.on_runtime_mod_setting_changed, function(e)
     reset_caches()
     if e.setting == "sta-blocked-ammo" or e.setting == "sta-use-modded-ammo" then
       withdraw_blocked_requests()
+      maintain_open_panels(true)
     end
   end
 end)
@@ -915,7 +945,8 @@ local function close_panel(player)
 end
 
 local function open_panel(player, turret)
-  close_panel(player)
+  local old = player.gui.relative[PANEL]
+  if old then old.destroy() end
   local frame = player.gui.relative.add{
     type = "frame", name = PANEL, direction = "vertical", caption = {"sta-gui.title"},
     anchor = {gui = ANCHOR[turret.type], position = defines.relative_gui_position.right},
@@ -943,6 +974,23 @@ local function open_panel(player, turret)
   status.style.maximal_width = 220
   storage.open_turret[player.index] = turret
 end
+
+-- The game can close a turret window without on_gui_closed, for example when the turret is destroyed.
+maintain_open_panels = function(rebuild)
+  for index, turret in pairs(storage.open_turret) do
+    local player = game.get_player(index)
+    if not player then
+      storage.open_turret[index] = nil
+    elseif not (player.connected and turret.valid and player.opened == turret
+        and player.surface == turret.surface and is_managed(turret)) then
+      close_panel(player)
+    elseif rebuild then
+      open_panel(player, turret)
+    end
+  end
+end
+
+script.on_nth_tick(CHECK_INTERVAL, function() maintain_open_panels(false) end)
 
 local function refresh_panel(player)
   local frame = player.gui.relative[PANEL]
@@ -1051,6 +1099,7 @@ remote.add_interface("smart-turret-ammo", {
     storage.overrides[name] = value
     reset_caches()
     withdraw_blocked_requests()
+    maintain_open_panels(true)
   end,
   -- pick the ammo for one turret (nil name = back to automatic)
   set_turret_ammo = function(entity, name, quality) set_choice(entity, name, quality) end,

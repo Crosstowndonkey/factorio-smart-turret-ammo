@@ -93,6 +93,7 @@ end
 local qa = require("qa")
 local qa2 = require("qa2") -- the second QA pass (2026-11-25)
 local qa3 = require("qa3")
+local qa4 = require("qa4")
 local KEEP = 20 -- the default "ammo to keep in each turret" (it was 50 before 0.1.1)
 
 script.on_init(function()
@@ -128,6 +129,7 @@ script.on_init(function()
   qa.setup(f)
   qa2.setup(f)
   qa3.setup(f)
+  qa4.setup()
 end)
 
 local function check(name, ok, detail)
@@ -136,9 +138,11 @@ local function check(name, ok, detail)
 end
 
 script.on_event(defines.events.on_tick, function(e)
+  if script.test_arg == "gui" then return qa4.gui_tick(e.tick, check) end
   qa.on_tick(e.tick)
   qa2.on_tick(e.tick)
   qa3.on_tick(e.tick)
+  qa4.on_tick(e.tick)
   if e.tick ~= 6000 then return end
   local T = storage.T
   local function d(t) local n, q, c = ammo_of(t) return tostring(n) .. "/" .. tostring(q) .. " x" .. c end
@@ -221,5 +225,6 @@ script.on_event(defines.events.on_tick, function(e)
   qa.final_checks(check)
   qa2.final_checks(check)
   qa3.final_checks(check)
+  qa4.final_checks(check)
   print("STA DONE failures=" .. (storage.failed or 0))
 end)

@@ -2,6 +2,7 @@
 # Runs the test suites headless in a throwaway folder (never touches ~/.factorio).
 # Usage: tools/run_tests.sh [suite ...]        (default: all of them, in this order)
 #   main      the original checks (tests/sta-tests/control.lua) and the QA scenarios (qa.lua, qa2.lua), Space Age
+#   gui       exercises the relative turret panel headless, with a god-controller test player
 #   baseonly  the base game alone: no Space Age, no Quality mod (tests/sta-suites, QA 2026-11-25 C1)
 #   settings  map settings changed from their defaults by tests/sta-suites/settings-updates.lua (R11, R8)
 #   badpicks  picks with a quality the game doesn't have (R1) - kept apart: a crash ends only this suite
@@ -29,7 +30,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FACTORIO="${FACTORIO:-/mnt/GamingSSD/SteamLibrary/steamapps/common/Factorio/bin/x64/factorio}"
 SUITES=()
 for a in "$@"; do if [ -f "$a" ]; then FACTORIO="$a"; else SUITES+=("$a"); fi; done
-[ ${#SUITES[@]} -eq 0 ] && SUITES=(main baseonly settings badpicks removed upgrade upgrade010)
+[ ${#SUITES[@]} -eq 0 ] && SUITES=(main gui baseonly settings badpicks removed upgrade upgrade010)
 STA_SRC="${STA_SRC:-$ROOT/smart-turret-ammo}"
 
 WORK="$(mktemp -d)"
@@ -125,6 +126,7 @@ for suite in "${SUITES[@]}"; do
   ticks=2000
   case $suite in
     main) mod_list $SA smart-turret-ammo sta-fake-content sta-suites sta-tests; ticks=6100 ;;
+    gui) mod_list $SA smart-turret-ammo sta-fake-content sta-suites sta-tests; ticks=135 ;;
     baseonly) mod_list base smart-turret-ammo sta-suites ;;
     settings) mod_list $SA smart-turret-ammo sta-fake-content sta-suites ;;
     badpicks) mod_list $SA smart-turret-ammo sta-suites ;;
@@ -150,7 +152,7 @@ for suite in "${SUITES[@]}"; do
         grep -q "^STA DONE" "$log" || { echo "STA FAIL $suite: the run ended before its checks (a crash? see the error above)"; FAILS=$((FAILS + 1)); }
       fi
       continue ;;
-    *) echo "STA FAIL unknown suite '$suite' (main baseonly settings badpicks removed upgrade upgrade010)"; FAILED=1; FAILS=$((FAILS + 1)); continue ;;
+    *) echo "STA FAIL unknown suite '$suite' (main gui baseonly settings badpicks removed upgrade upgrade010)"; FAILED=1; FAILS=$((FAILS + 1)); continue ;;
   esac
   log="$WORK/$suite.log"
   if ! run --create "$WORK/$suite.zip" --map-gen-settings "$ROOT/tests/map-gen-settings.json" > "$WORK/$suite-create.log" 2>&1; then
@@ -159,7 +161,11 @@ for suite in "${SUITES[@]}"; do
   fi
   # removed, phase 2: the same save, with the ammo mod gone
   [ "$suite" = removed ] && mod_list $SA smart-turret-ammo sta-suites
-  run --benchmark "$WORK/$suite.zip" --benchmark-ticks $ticks --benchmark-runs 1 > "$log" 2>&1 || true
+  if [ "$suite" = gui ]; then
+    run --test-save "$WORK/$suite.zip" --test-ticks "$ticks" --test-arg gui > "$log" 2>&1 || true
+  else
+    run --benchmark "$WORK/$suite.zip" --benchmark-ticks "$ticks" --benchmark-runs 1 > "$log" 2>&1 || true
+  fi
   report "$WORK/$suite-create.log" "$log"
   PASSES=$((PASSES + $(grep -c "^STA PASS" "$log" || true)))
   FAILS=$((FAILS + $(grep -c "^STA FAIL" "$log" || true)))

@@ -1,4 +1,11 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.4
+Date: 2026-12-08
+  Bugfixes:
+    - The turret ammo picker now updates while it is open when the allowed ammo changes.
+    - Destroying a turret now clears its open ammo panel.
+    - Blocking ammo removes it from an adopted refill that asks for several items, while keeping the allowed entries.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.3
 Date: 2026-12-08
   Bugfixes:
