@@ -20,6 +20,10 @@ end
 
 local turret = table.deepcopy(data.raw["ammo-turret"]["gun-turret"])
 turret.name = "sta-laser-turret"
+turret.minable.result = turret.name
+local turret_item = table.deepcopy(data.raw.item["gun-turret"])
+turret_item.name = turret.name
+turret_item.place_result = turret.name
 turret.attack_parameters.ammo_category = nil
 turret.attack_parameters.ammo_categories = {"sta-laser"}
 
@@ -32,6 +36,7 @@ data:extend({
   ammo("sta-spawner-round", {type = "direct", action_delivery = {type = "instant",
     target_effects = {{type = "create-entity", entity_name = "small-biter"}}}}, "d"),
   turret,
+  turret_item,
 })
 
 -- QA pass 2026-11-25 additions (each one is used by a scenario in tests/sta-tests/qa2.lua or another suite).
@@ -95,3 +100,12 @@ if not data.raw.ammo["se-plague-bomb"] then
   plague.order = "z[sta]-g"
   data:extend({plague})
 end
+
+-- Two sibling deliveries launch the same projectile. Both impacts count toward the round's score.
+local slug = table.deepcopy(data.raw.projectile["rocket"])
+slug.name = "sta-double-shot-projectile"
+slug.action = hit(30)
+slug.final_action = nil
+local launch = {type = "projectile", projectile = slug.name, starting_speed = 1}
+local double_shot = ammo("sta-double-shot", {type = "direct", action_delivery = {launch, table.deepcopy(launch)}}, "h")
+data:extend({slug, double_shot})

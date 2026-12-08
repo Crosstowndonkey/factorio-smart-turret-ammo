@@ -39,14 +39,14 @@ end
 
 local walk_trigger -- defined below; the functions call each other
 
--- seen: the entities this branch has already followed, so each is walked once.
+-- seen: the entities on this branch, so it cannot loop back through one.
 local function walk_effects(effects, result, depth, seen)
   for _, eff in pairs(as_list(effects)) do
     local repeat_count = eff.repeat_count or 1
     if eff.type == "damage" and eff.damage then
       result.damage = result.damage + (eff.damage.amount or 0) * repeat_count
     elseif eff.type == "nested-result" then
-      walk_trigger(eff.action, result, depth + 1) -- (a fresh "seen": each branch's damage counts in full)
+      walk_trigger(eff.action, result, depth + 1, seen)
     elseif eff.type == "create-entity" or eff.type == "create-explosion" then
       local name = eff.entity_name or ""
       if name:find("nuke") or name:find("atomic") then result.danger = "creates " .. name end
@@ -61,6 +61,7 @@ local function walk_effects(effects, result, depth, seen)
         walk_trigger(proto.action, inner, depth + 1, seen)
         walk_trigger(proto.final_action, inner, depth + 1, seen)
         walk_trigger(proto.created_effect, inner, depth + 1, seen)
+        seen["created:" .. name] = nil
         if inner.danger and not result.danger then result.danger = inner.danger .. " (in " .. name .. ")" end
       end
     end
@@ -81,6 +82,7 @@ local function walk_delivery(delivery, result, depth, seen)
         walk_trigger(proto.final_action, result, depth + 1, seen)
         walk_trigger(proto.initial_action, result, depth + 1, seen)
       end
+      seen[entity_name] = nil
     end
   end
 end

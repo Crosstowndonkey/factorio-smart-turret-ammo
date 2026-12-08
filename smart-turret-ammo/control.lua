@@ -318,6 +318,17 @@ local function cancel_request(unit)
   if p.proxy.valid then p.proxy.destroy() end
 end
 
+-- A rule change can come while robots are already carrying ammo. Withdraw the request now.
+local function withdraw_blocked_requests()
+  for unit, p in pairs(storage.pending) do
+    if p.proxy.valid and not ammo_score(p.name) then
+      local requests = p.proxy.item_requests
+      -- An adopted proxy can also contain other ammo that still needs to be delivered.
+      if #requests == 1 and requests[1].name == p.name then cancel_request(unit) end
+    end
+  end
+end
+
 -- Re-count every open request from scratch and rebuild the reserved totals (after a mod update or change).
 local function rebuild_reserved()
   storage.reserved = {}
@@ -561,6 +572,9 @@ local function service(turret)
     return
   end
 
+  -- An unavailable pick lets an empty turret use automatic ammo, but keeps any ammo already loaded.
+  if choice and loaded then return end
+
   -- Empty: fill it with the best ammo there is a refill's worth of (so 2 rare magazines don't leave a turret
   -- nearly empty while 200 normal ones sit in storage), or else the best there is any of.
   if not loaded then
@@ -725,6 +739,7 @@ script.on_configuration_changed(function()
   score_data = nil
   mobile_cache = {}
   migrate()
+  withdraw_blocked_requests()
   scan_all()
   adopt_open_requests()
   log_unscored()
@@ -734,6 +749,9 @@ script.on_event(defines.events.on_runtime_mod_setting_changed, function(e)
   if e.setting:sub(1, 4) == "sta-" then
     read_settings()
     reset_caches()
+    if e.setting == "sta-blocked-ammo" or e.setting == "sta-use-modded-ammo" then
+      withdraw_blocked_requests()
+    end
   end
 end)
 
@@ -770,7 +788,7 @@ local function on_built(e)
   local tag = e.tags and e.tags.sta_ammo
   if type(tag) ~= "table" then tag = nil end -- (a blueprint from elsewhere could hold anything here)
   if not tag and storage.mined_tick == game.tick then tag = storage.mined[spot_key(entity)] end
-  if tag then set_choice(entity, tag.name, tag.quality) end
+  if tag then set_choice(entity, tag.name, tag.quality, true) end
 end
 for _, ev in pairs({defines.events.on_built_entity, defines.events.on_robot_built_entity,
                     defines.events.on_space_platform_built_entity, defines.events.script_raised_built,
@@ -792,7 +810,7 @@ end, built_filter)
 script.on_event(defines.events.on_entity_cloned, function(e)
   add_turret(e.destination)
   local choice = e.source.valid and e.source.unit_number and storage.choices[e.source.unit_number]
-  if choice and e.destination.valid then set_choice(e.destination, choice.name, choice.quality) end
+  if choice and e.destination.valid then set_choice(e.destination, choice.name, choice.quality, true) end
 end, built_filter)
 
 -- Check a few turrets each tick, in rotation. Never more than the whole list once per CHECK_INTERVAL.
@@ -849,13 +867,20 @@ local refresh_panels_for -- defined below, with the panel
 -- Pick the ammo for one turret (name nil = back to automatic). Used by the panel, copy / paste, blueprints,
 -- rebuilds and the remote interface, so everything they hand over is checked: only ammo this turret may
 -- fire, and a quality this game has (anything else, say a quality from another mod set's blueprint, is "normal").
-set_choice = function(turret, name, quality)
+set_choice = function(turret, name, quality, remember_blocked)
   if not (turret and turret.valid and turret.unit_number and is_managed(turret)) then return end
   -- A turret another mod placed without telling anyone (no build event) is looked after from now on.
   add_turret(turret)
   local unit = turret.unit_number
   local old, new = storage.choices[unit], nil
-  if type(name) == "string" and can_fire(turret, name) then new = {name = name, quality = valid_quality(quality)} end
+  if type(name) == "string" then
+    -- A copied pick can be temporarily blocked. Keep it if the turret can fire that ammo category.
+    local item = remember_blocked and prototypes.item[name]
+    local category = item and item.type == "ammo" and item.ammo_category
+    if can_fire(turret, name) or (category and ammo_categories(turret.prototype)[category.name]) then
+      new = {name = name, quality = valid_quality(quality)}
+    end
+  end
   storage.choices[unit] = new
   -- a new pick takes effect at once: a request for the old one is withdrawn
   local function key(c) return c and item_key(c.name, c.quality) or "" end
@@ -983,7 +1008,7 @@ script.on_event(defines.events.on_entity_settings_pasted, function(e)
   local src, dst = e.source, e.destination
   if not (src.valid and dst.valid and AMMO_INVENTORY[src.type] and AMMO_INVENTORY[dst.type]) then return end
   local choice = storage.choices[src.unit_number]
-  if choice then set_choice(dst, choice.name, choice.quality) else set_choice(dst, nil) end
+  if choice then set_choice(dst, choice.name, choice.quality, true) else set_choice(dst, nil) end
 end)
 
 -- Blueprints remember each turret's choice (as a tag), and placing the blueprint brings it back (on_built).
@@ -1025,6 +1050,7 @@ remote.add_interface("smart-turret-ammo", {
   set_ammo_score = function(name, value)
     storage.overrides[name] = value
     reset_caches()
+    withdraw_blocked_requests()
   end,
   -- pick the ammo for one turret (nil name = back to automatic)
   set_turret_ammo = function(entity, name, quality) set_choice(entity, name, quality) end,

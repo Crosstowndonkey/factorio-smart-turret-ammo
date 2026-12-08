@@ -1,4 +1,12 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.3
+Date: 2026-12-08
+  Bugfixes:
+    - Blocking ammo now withdraws an open request for it, even if robots have already set off.
+    - A turret whose picked ammo is blocked keeps what it already has until it runs out.
+    - Blueprints, rebuilds and copies remember a turret's ammo pick even while that ammo is blocked.
+    - Ammo that fires the same projectile more than once now counts each delivery when ranking its damage.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.2
 Date: 2026-11-25
   Bugfixes:
