@@ -1,4 +1,11 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.5
+Date: 2026-12-17
+  Bugfixes:
+    - Ammo that hits through a chain (like lightning) now has that damage counted when ranking it.
+    - A request for several kinds of ammo (from a blueprint, another mod or an older save) now holds all of them, so another turret no longer asks for the same stock.
+    - The set_turret_ammo remote call no longer clears a turret's pick when it is given ammo the turret can't use.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.4
 Date: 2026-12-08
   Bugfixes:

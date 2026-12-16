@@ -260,7 +260,10 @@ local function free_count(sources, name, quality, own)
     local n = src.inv and src.inv.get_item_count(id_q) or src.net.get_item_count(id_q)
     local by_source = storage.reserved[src.id]
     local r = by_source and by_source[key] or 0
-    if own and own.supply == src.id and own.key == key then r = r - own.remaining end
+    if own and own.supply == src.id then
+      if own.key == key then r = r - own.remaining end
+      r = r - (own.extra and own.extra[key] or 0)
+    end
     n = n - r
     if n > best then best, best_id = n, src.id end
   end
@@ -270,7 +273,8 @@ end
 ---------------------------------------------------------------------------------------------------------
 -- The mod's open requests
 --   storage.pending[turret unit_number] = {proxy, name, quality, key, supply, remaining, progress_tick,
---     delivered_tick, swap}
+--     delivered_tick, swap, extra}
+--     (extra, item key -> count: the further ammo lines of an adopted request that asks for several)
 --   storage.reserved[source id][item key] = how many items open requests from that source still need
 -- Each request's "remaining" is part of the reserved total: every change to it goes through reserve(), so the
 -- total stays exact without re-counting every request at once (which cost ~4 ms a second with 1200 open).
@@ -291,16 +295,30 @@ end
 -- Re-count what one open request still needs (it shrinks as robots deliver) and note any delivery as progress.
 -- Done whenever its turret is checked, so the work is spread over the second like the checks themselves.
 local function update_request(p)
-  local left = 0
+  local left, extra = 0, {}
   for _, r in pairs(p.proxy.item_requests) do
-    if r.name == p.name and (r.quality or "normal") == p.quality then left = left + r.count end
+    local key = item_key(r.name, r.quality or "normal")
+    if key == p.key then left = left + r.count else extra[key] = (extra[key] or 0) + r.count end
   end
-  if left < p.remaining then
+  local delivered = left < p.remaining
+  for key, count in pairs(p.extra or {}) do
+    if (extra[key] or 0) < count then delivered = true end
+    reserve(p.supply, key, -count)
+  end
+  if delivered then
     p.progress_tick = game.tick
     p.delivered_tick = game.tick
   end
   reserve(p.supply, p.key, left - p.remaining)
   p.remaining = left
+  for key, count in pairs(extra) do reserve(p.supply, key, count) end
+  p.extra = next(extra) and extra or nil
+end
+
+-- Give back what a request's further lines had reserved (before it is forgotten or changed).
+local function release_extra(p)
+  for key, count in pairs(p.extra or {}) do reserve(p.supply, key, -count) end
+  p.extra = nil
 end
 
 -- Forget this turret's request (it was finished or replaced) and give back what it had reserved.
@@ -309,6 +327,7 @@ local function forget_request(unit)
   if not p then return end
   storage.pending[unit] = nil
   reserve(p.supply, p.key, -p.remaining)
+  release_extra(p)
 end
 
 -- Withdraw this turret's open request (robots already carrying items take them back to storage).
@@ -332,6 +351,7 @@ local function withdraw_blocked_refill(unit, p)
   if #allowed == #plan then return end
   if #allowed == 0 then return cancel_request(unit) end
   p.proxy.insert_plan = allowed
+  release_extra(p) -- (so a removed line doesn't look like a delivery)
   if not ammo_score(p.name) then
     -- Move the reservation to the first item still requested, keeping the request's age.
     reserve(p.supply, p.key, -p.remaining)
@@ -363,6 +383,7 @@ local function rebuild_reserved()
   for unit, p in pairs(storage.pending) do
     if p.proxy.valid and prototypes.item[p.name] then
       p.remaining = 0
+      p.extra = nil
       update_request(p)
     else
       storage.pending[unit] = nil
@@ -897,7 +918,7 @@ local refresh_panels_for -- defined below, with the panel
 -- Pick the ammo for one turret (name nil = back to automatic). Used by the panel, copy / paste, blueprints,
 -- rebuilds and the remote interface, so everything they hand over is checked: only ammo this turret may
 -- fire, and a quality this game has (anything else, say a quality from another mod set's blueprint, is "normal").
-set_choice = function(turret, name, quality, remember_blocked)
+set_choice = function(turret, name, quality, remember_blocked, keep_if_rejected)
   if not (turret and turret.valid and turret.unit_number and is_managed(turret)) then return end
   -- A turret another mod placed without telling anyone (no build event) is looked after from now on.
   add_turret(turret)
@@ -911,6 +932,7 @@ set_choice = function(turret, name, quality, remember_blocked)
       new = {name = name, quality = valid_quality(quality)}
     end
   end
+  if keep_if_rejected and name ~= nil and not new then return end
   storage.choices[unit] = new
   -- a new pick takes effect at once: a request for the old one is withdrawn
   local function key(c) return c and item_key(c.name, c.quality) or "" end
@@ -1102,7 +1124,8 @@ remote.add_interface("smart-turret-ammo", {
     maintain_open_panels(true)
   end,
   -- pick the ammo for one turret (nil name = back to automatic)
-  set_turret_ammo = function(entity, name, quality) set_choice(entity, name, quality) end,
+  -- (ammo the turret can't use right now is ignored: its current pick stays)
+  set_turret_ammo = function(entity, name, quality) set_choice(entity, name, quality, false, true) end,
   get_turret_ammo = function(entity)
     return entity and entity.valid and entity.unit_number and storage.choices[entity.unit_number] or nil
   end,

@@ -84,6 +84,14 @@ local function walk_delivery(delivery, result, depth, seen)
       end
       seen[entity_name] = nil
     end
+    -- A chain delivery (tesla-style lightning) keeps its effects in a chain-active-trigger prototype. They count
+    -- once: how far a chain really jumps depends on where the enemies stand.
+    local chain = d.chain and data.raw["chain-active-trigger"] and data.raw["chain-active-trigger"][d.chain]
+    if chain and not seen["chain:" .. d.chain] then
+      seen["chain:" .. d.chain] = true
+      walk_trigger(chain.action, result, depth + 1, seen)
+      seen["chain:" .. d.chain] = nil
+    end
   end
 end
 

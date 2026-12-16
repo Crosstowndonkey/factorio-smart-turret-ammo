@@ -39,6 +39,13 @@ data:extend({
   turret_item,
 })
 
+-- 0.1.5: a round whose only damage is in a chain trigger (its own category, so no other test's turret sees it).
+data:extend({{type = "ammo-category", name = "sta-chain"},
+  {type = "chain-active-trigger", name = "sta-test-chain", max_jumps = 5, action = hit(40)}})
+local chain_round = ammo("sta-chain-round", {type = "direct", action_delivery = {type = "chain", chain = "sta-test-chain"}}, "i")
+chain_round.ammo_category = "sta-chain"
+data:extend({chain_round})
+
 -- QA pass 2026-11-25 additions (each one is used by a scenario in tests/sta-tests/qa2.lua or another suite).
 
 -- C2: an artillery shell shaped like Cerys' neutron bomb. The shell itself only does a small blast (radius 4, more
