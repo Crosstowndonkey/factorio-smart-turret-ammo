@@ -73,14 +73,15 @@ remote.call("smart-turret-ammo", "set_turret_ammo", turret, nil)     -- back to 
 
 ## Development
 - `tools/run_tests.sh [suite ...]` - runs the test suites headless in a throwaway folder on a fixed, enemy-free map
-  and prints PASS / FAIL for each behaviour: 8 suites, 104 checks. It never touches `~/.factorio`.
-  - `main` (65 checks): `tests/sta-tests` - the original checks, `qa.lua` (the 0.1.1 QA pass: scarce ammo, one load
+  and prints PASS / FAIL for each behaviour: 8 suites, 111 checks. It never touches `~/.factorio`.
+  - `main` (72 checks): `tests/sta-tests` - the original checks, `qa.lua` (the 0.1.1 QA pass: scarce ammo, one load
     for many swaps, vanished ammo, personal roboports, deconstruction, re-picking, a long fight, quality upgrades,
     rebuilt turrets) and `qa2.lua` (the 0.1.2 pass: robot-less networks, stuck swaps, slow far robots, quality
     trickles, low turrets, picked walls, quality ranking, neutron-bomb-style shells, cloned and unregistered
     turrets, hidden turrets). `qa3.lua` covers in-flight blocks, blocked picks and repeated projectile deliveries.
     `qa4.lua` checks blocking one item in a refill for several items.
     `qa5.lua` (the 0.1.5 pass) covers chain damage, reserving every line of an adopted request and rejected remote picks.
+    `qa6.lua` (the 0.1.6 pass) covers blueprints pasted over standing turrets and ammo with one entry per kind of shooter.
   - `gui` (8 checks): opens the turret panel with a headless test player and checks ammo rules and panel cleanup.
   - `baseonly` (5): the base game alone, no Space Age, no Quality mod. `settings` (6): map settings changed from
     their defaults ("Use ammo from other mods" off) and a blocked pick. `badpicks` (3): picks with an unknown

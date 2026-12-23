@@ -116,3 +116,21 @@ slug.final_action = nil
 local launch = {type = "projectile", projectile = slug.name, starting_speed = 1}
 local double_shot = ammo("sta-double-shot", {type = "direct", action_delivery = {launch, table.deepcopy(launch)}}, "h")
 data:extend({slug, double_shot})
+
+-- 0.1.6: ammo that lists its effects once per kind of shooter, as the game allows (vanilla flamethrower ammo does).
+-- A turret only ever uses one of the lists: its own, or else the default one.
+data:extend({{type = "ammo-category", name = "sta-sources"}})
+local function per_source(name, amounts, order)
+  local round = ammo(name, nil, order)
+  round.ammo_category = "sta-sources"
+  round.ammo_type = {}
+  for _, a in ipairs(amounts) do
+    table.insert(round.ammo_type, {source_type = a[1], target_type = "entity", action = hit(a[2])})
+  end
+  return round
+end
+data:extend({
+  per_source("sta-same-for-all", {{"default", 6}, {"turret", 6}, {"vehicle", 6}}, "j"),
+  per_source("sta-turret-special", {{"default", 2}, {"turret", 9}}, "k"),
+  per_source("sta-no-turret-entry", {{"default", 4}, {"vehicle", 30}}, "l"),
+})

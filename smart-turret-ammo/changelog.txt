@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.6
+Date: 2026-12-23
+  Bugfixes:
+    - Pasting a blueprint over turrets that are already built now gives them the blueprint's picked ammo. Before, only newly built turrets got it.
+    - Ammo from other mods that lists its damage separately for players, vehicles and turrets was scored as all of them added together, so it could be chosen over better ammo. Only the damage it does from a turret counts now.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.5
 Date: 2026-12-17
   Bugfixes:

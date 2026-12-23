@@ -847,6 +847,14 @@ for _, ev in pairs({defines.events.on_built_entity, defines.events.on_robot_buil
   script.on_event(ev, on_built, built_filter)
 end
 
+-- A blueprint was pasted over a turret that is already standing: it takes the blueprint's pick, as it takes the rest
+-- of the blueprint's settings. (No pick in the blueprint: the turret keeps its own. On a ghost the game itself
+-- replaces the tags.)
+script.on_event(defines.events.on_blueprint_settings_pasted, function(e)
+  local tag = e.tags and e.tags.sta_ammo
+  if type(tag) == "table" and tag.name then set_choice(e.entity, tag.name, tag.quality, true, true) end
+end)
+
 -- A turret with a picked ammo was destroyed: its ghost remembers the pick, so the rebuilt turret gets it back.
 script.on_event(defines.events.on_post_entity_died, function(e)
   local choice = e.unit_number and storage.choices[e.unit_number]

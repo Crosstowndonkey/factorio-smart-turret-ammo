@@ -113,10 +113,21 @@ end
 
 local scores = {}
 for name, ammo in pairs(data.raw["ammo"] or {}) do
+  -- An ammo item can list its effects once per kind of shooter ("source_type": default, player, turret, vehicle). A
+  -- turret uses its own entry, or else the default one, so only that one counts for the score. Every entry is checked
+  -- for danger.
   local result = {damage = 0, danger = nil}
-  for _, ammo_type in pairs(as_list(ammo.ammo_type)) do
-    walk_trigger(ammo_type.action, result, 0)
+  local turret_entry, default_entry
+  for _, ammo_type in ipairs(as_list(ammo.ammo_type)) do
+    local entry = {damage = 0}
+    walk_trigger(ammo_type.action, entry, 0)
+    result.danger = result.danger or entry.danger
+    local source = ammo_type.source_type or "default"
+    if source == "turret" then turret_entry = turret_entry or entry
+    elseif source == "default" then default_entry = default_entry or entry end
   end
+  local used = turret_entry or default_entry
+  if used then result.damage = used.damage end
   if name:find("atomic") or name:find("nuke") then result.danger = result.danger or "named like a nuke" end
   if NEVER_AUTOMATIC[name] then result.danger = result.danger or NEVER_AUTOMATIC[name] end
   scores[name] = {
