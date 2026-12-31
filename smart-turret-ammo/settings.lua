@@ -19,6 +19,15 @@ data:extend({
     order = "b",
   },
   {
+    type = "int-setting",
+    name = "sta-leave-in-storage",
+    setting_type = "runtime-global",
+    default_value = 0,
+    minimum_value = 0,
+    maximum_value = 1000000,
+    order = "b2",
+  },
+  {
     type = "bool-setting",
     name = "sta-upgrade",
     setting_type = "runtime-global",

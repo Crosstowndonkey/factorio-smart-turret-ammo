@@ -33,9 +33,13 @@ reach - no extra entities, no inserters, no interfaces. Works with other mods' t
 - **Pick the ammo yourself:** open a turret and use the **Auto-load ammo** panel beside its window - an ammo picker
   (only ammo that turret can fire, with quality) and an **Auto (best)** button. A picked ammo is the only one loaded;
   anything else is swapped out. Copy / paste settings copies the choice, blueprints remember it, and so do quality
-  upgrades and turrets rebuilt from their ghost after being destroyed. A pick whose ammo is blocked (a setting or
+  upgrades, turrets rebuilt from their ghost after being destroyed, and undo (Ctrl + Z) after mining one. A pick whose ammo is blocked (a setting or
   another mod) is set aside: the turret keeps the ammo it has, then gets the best allowed ammo, until the pick's ammo
   is allowed again. A blueprint pick with a quality this game doesn't have means normal quality.
+- **Off for one turret:** the panel's **Off** button leaves that turret alone. Copy / paste, blueprints, upgrades and
+  rebuilt turrets keep it.
+- **Says what it is waiting for:** the panel shows ammo on its way, no robots in reach, an inserter feeding the turret,
+  none in storage, and so on.
 - **Safe:** ammo that makes a nuclear explosion, spawns units (capture robot rockets, biter-spawning rounds) or has a
   blast wider than 10 tiles is never used - from any mod, including blasts hidden in the explosion an ammo creates
   (Cerys' neutron bomb). Ammo whose harm comes from another mod's script is on a short built-in list (Space
@@ -53,6 +57,7 @@ cloned turret's, a blueprint's) is looked after like its own.
 |---|---|
 | Ammo to keep in each turret (capped at one stack) | 20 |
 | Refill when below (% of the amount kept) | 40 |
+| Ammo to leave in storage (of each kind and quality) | 0 |
 | Swap worse ammo for better ammo | on |
 | Pause requests while a turret is shooting | off |
 | Skip turrets fed by inserters | on |
@@ -69,11 +74,13 @@ remote.call("smart-turret-ammo", "set_ammo_score", "my-ammo", nil)   -- back to 
 remote.call("smart-turret-ammo", "get_ammo_info", "my-ammo")         -- {score, danger, allowed}
 remote.call("smart-turret-ammo", "set_turret_ammo", turret, "piercing-rounds-magazine", "normal") -- lock one turret (ignored if it can't use that ammo)
 remote.call("smart-turret-ammo", "set_turret_ammo", turret, nil)     -- back to automatic
+remote.call("smart-turret-ammo", "set_turret_ammo", turret, false)   -- leave this turret alone
+remote.call("smart-turret-ammo", "get_turret_ammo", turret)          -- {name, quality}, {off = true} or nil (automatic)
 ```
 
 ## Development
 - `tools/run_tests.sh [suite ...]` - runs the test suites headless in a throwaway folder on a fixed, enemy-free map
-  and prints PASS / FAIL for each behaviour: 8 suites, 111 checks. It never touches `~/.factorio`.
+  and prints PASS / FAIL for each behaviour: 10 suites, 136 checks, up to four at a time. It never touches `~/.factorio`.
   - `main` (72 checks): `tests/sta-tests` - the original checks, `qa.lua` (the 0.1.1 QA pass: scarce ammo, one load
     for many swaps, vanished ammo, personal roboports, deconstruction, re-picking, a long fight, quality upgrades,
     rebuilt turrets) and `qa2.lua` (the 0.1.2 pass: robot-less networks, stuck swaps, slow far robots, quality

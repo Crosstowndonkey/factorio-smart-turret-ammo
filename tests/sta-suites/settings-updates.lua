@@ -3,3 +3,7 @@
 if require("suite") == "settings" then
   data.raw["bool-setting"]["sta-use-modded-ammo"].default_value = false
 end
+-- The leave suite: 30 of every ammo stay in storage.
+if require("suite") == "leave" then
+  data.raw["int-setting"]["sta-leave-in-storage"].default_value = 30
+end

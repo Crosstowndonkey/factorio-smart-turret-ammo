@@ -1,4 +1,15 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.2.0
+Date: 2026-12-31
+  Features:
+    - Off button in a turret's Auto-load ammo panel: the mod leaves that turret alone. Copy / paste, blueprints, upgrades and rebuilt turrets keep it.
+    - The panel says what the turret is waiting for: ammo on its way, no robots in reach, fed by an inserter, none in storage and so on.
+    - New map setting "Ammo to leave in storage": turrets never take the last of any ammo. 0 (off) by default.
+  Bugfixes:
+    - Undoing the mining of a turret (Ctrl + Z) brings back its picked ammo.
+  Scripting:
+    - set_turret_ammo takes false to switch a turret off, and get_turret_ammo returns {off = true} for one.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.6
 Date: 2026-12-23
   Bugfixes:

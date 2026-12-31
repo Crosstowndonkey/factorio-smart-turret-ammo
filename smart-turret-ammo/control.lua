@@ -47,6 +47,7 @@ local function read_settings()
   cfg.per_tick = s["sta-turrets-per-tick"].value
   cfg.use_modded = s["sta-use-modded-ammo"].value
   cfg.use_personal = s["sta-use-personal-roboports"].value
+  cfg.leave = s["sta-leave-in-storage"].value
   cfg.blocked = {}
   for name in string.gmatch(s["sta-blocked-ammo"].value, "[^%s,;]+") do cfg.blocked[name] = true end
 end
@@ -264,7 +265,7 @@ local function free_count(sources, name, quality, own)
       if own.key == key then r = r - own.remaining end
       r = r - (own.extra and own.extra[key] or 0)
     end
-    n = n - r
+    n = n - r - cfg.leave -- (the setting: this many of every ammo stay in storage)
     if n > best then best, best_id = n, src.id end
   end
   return best, best_id
@@ -389,6 +390,13 @@ local function rebuild_reserved()
       storage.pending[unit] = nil
     end
   end
+end
+
+-- Has the player told the mod to leave this turret alone?
+-- (storage.choices[unit] is {name, quality} for a picked ammo, or {off = true})
+local function is_off(unit)
+  local choice = storage.choices[unit]
+  return choice ~= nil and choice.off == true
 end
 
 ---------------------------------------------------------------------------------------------------------
@@ -555,6 +563,7 @@ end
 
 -- Decide what (if anything) this turret should ask for.
 local function service(turret)
+  if is_off(turret.unit_number) then return end -- (switched off in its panel; its open request was withdrawn then)
   local proxy = turret.item_request_proxy
   if proxy then return check_open_request(turret, proxy) end
   local unit = turret.unit_number
@@ -722,12 +731,14 @@ local function init_storage()
   storage.cursor = storage.cursor or 1
   storage.inserter_cache = storage.inserter_cache or {}
   storage.overrides = storage.overrides or {}
-  storage.choices = storage.choices or {} -- unit_number -> {name, quality}: ammo the player picked
+  storage.choices = storage.choices or {} -- unit_number -> {name, quality}: ammo the player picked, or {off = true}
   storage.open_turret = storage.open_turret or {} -- player index -> the turret whose window is open
   storage.pending = storage.pending or {} -- the mod's open requests (see "The mod's open requests")
   storage.reserved = storage.reserved or {}
   storage.mined = storage.mined or {} -- choices of turrets mined this tick, by spot (see on_mined)
   storage.mined_tick = storage.mined_tick or -1
+  storage.removed = storage.removed or {} -- the choices of mined turrets, by spot, for undo (see on_undo)
+  storage.removed_spots = storage.removed_spots or {} -- those spots, oldest first
   storage.swap_backoff = storage.swap_backoff or {} -- unit_number -> tick until which that turret tries no swap
   storage.next_upgrade = storage.next_upgrade or {} -- unit_number -> tick it next looks for better ammo
 end
@@ -737,7 +748,7 @@ end
 -- straight away (an old progress tick): one that gets nowhere is cancelled at the turret's next check.
 local function adopt_open_requests()
   for unit, turret in pairs(storage.turrets) do
-    local proxy = turret.valid and not storage.pending[unit] and turret.item_request_proxy
+    local proxy = turret.valid and not storage.pending[unit] and not is_off(unit) and turret.item_request_proxy
     if proxy then adopt(turret, proxy, game.tick - STALE_TICKS) end
   end
 end
@@ -748,7 +759,9 @@ local function migrate()
   -- goes back to automatic). A pick whose quality is gone (the Quality mod removed) keeps its ammo, at normal.
   for unit, c in pairs(storage.choices) do
     local item = type(c) == "table" and type(c.name) == "string" and prototypes.item[c.name]
-    if item and item.type == "ammo" then
+    if type(c) == "table" and c.off then
+      storage.choices[unit] = {off = true}
+    elseif item and item.type == "ammo" then
       c.quality = valid_quality(c.quality)
     else
       storage.choices[unit] = nil
@@ -815,11 +828,36 @@ local function spot_key(entity)
   return entity.surface.index .. ":" .. pos.x .. ":" .. pos.y
 end
 
+-- What to hand set_choice for a stored choice or a blueprint's tag: the ammo's name, or false for "off".
+local function choice_name(c)
+  if c.off then return false end
+  return c.name
+end
+local function copy_of(c) return {name = c.name, quality = c.quality, off = c.off} end
+
+local MAX_REMOVED = 1000 -- how many mined turrets' choices are remembered for undo
+
+-- Remember what a mined turret was set to, so undoing the mining can give it back. Only turrets with a choice are
+-- kept; one without clears what an earlier turret on the same spot left behind.
+local function remember_removed(entity, choice)
+  local key = entity.name .. "@" .. spot_key(entity)
+  local removed, spots = storage.removed, storage.removed_spots
+  if choice and not removed[key] then
+    table.insert(spots, key)
+    if #spots > MAX_REMOVED then removed[table.remove(spots, 1)] = nil end
+  elseif not choice and removed[key] then
+    for i, spot in ipairs(spots) do if spot == key then table.remove(spots, i) break end end
+  end
+  removed[key] = choice and copy_of(choice) or nil
+end
+
 -- A turret with a picked ammo was mined. If a new turret is built on the same spot in the same tick, that was a
 -- quality upgrade or a fast-replace, and the new turret keeps the pick (see on_built).
 local function on_mined(e)
   local entity = e.entity
-  local choice = entity and entity.valid and entity.unit_number and storage.choices[entity.unit_number]
+  if not (entity and entity.valid and entity.unit_number) then return end
+  local choice = storage.choices[entity.unit_number]
+  remember_removed(entity, choice)
   if not choice then return end
   if storage.mined_tick ~= game.tick then
     storage.mined = {}
@@ -839,7 +877,7 @@ local function on_built(e)
   local tag = e.tags and e.tags.sta_ammo
   if type(tag) ~= "table" then tag = nil end -- (a blueprint from elsewhere could hold anything here)
   if not tag and storage.mined_tick == game.tick then tag = storage.mined[spot_key(entity)] end
-  if tag then set_choice(entity, tag.name, tag.quality, true) end
+  if tag then set_choice(entity, choice_name(tag), tag.quality, true) end
 end
 for _, ev in pairs({defines.events.on_built_entity, defines.events.on_robot_built_entity,
                     defines.events.on_space_platform_built_entity, defines.events.script_raised_built,
@@ -847,12 +885,40 @@ for _, ev in pairs({defines.events.on_built_entity, defines.events.on_robot_buil
   script.on_event(ev, on_built, built_filter)
 end
 
+-- The player undid the mining of a turret (Ctrl + Z): the game puts a ghost back, without this mod's choice.
+-- (Undo in the editor or with instant building puts the turret itself back.)
+script.on_event(defines.events.on_undo_applied, function(e)
+  for _, action in pairs(e.actions) do
+    local target = action.type == "removed-entity" and action.target
+    local surface = target and action.surface_index and game.get_surface(action.surface_index)
+    if surface then
+      local pos = target.position
+      local x, y = pos.x or pos[1], pos.y or pos[2]
+      local choice = storage.removed[target.name .. "@" .. surface.index .. ":" .. x .. ":" .. y]
+      if choice then
+        for _, ghost in pairs(surface.find_entities_filtered{ghost_name = target.name, position = {x, y}, radius = 0.1}) do
+          local tags = ghost.tags or {}
+          tags.sta_ammo = tags.sta_ammo or copy_of(choice)
+          ghost.tags = tags
+        end
+        for _, turret in pairs(surface.find_entities_filtered{name = target.name, position = {x, y}, radius = 0.1}) do
+          if turret.unit_number and not storage.choices[turret.unit_number] then
+            set_choice(turret, choice_name(choice), choice.quality, true)
+          end
+        end
+      end
+    end
+  end
+end)
+
 -- A blueprint was pasted over a turret that is already standing: it takes the blueprint's pick, as it takes the rest
 -- of the blueprint's settings. (No pick in the blueprint: the turret keeps its own. On a ghost the game itself
 -- replaces the tags.)
 script.on_event(defines.events.on_blueprint_settings_pasted, function(e)
   local tag = e.tags and e.tags.sta_ammo
-  if type(tag) == "table" and tag.name then set_choice(e.entity, tag.name, tag.quality, true, true) end
+  if type(tag) == "table" and (tag.name or tag.off) then
+    set_choice(e.entity, choice_name(tag), tag.quality, true, true)
+  end
 end)
 
 -- A turret with a picked ammo was destroyed: its ghost remembers the pick, so the rebuilt turret gets it back.
@@ -861,7 +927,7 @@ script.on_event(defines.events.on_post_entity_died, function(e)
   local ghost = e.ghost
   if not (choice and ghost and ghost.valid) then return end
   local tags = ghost.tags or {}
-  tags.sta_ammo = {name = choice.name, quality = choice.quality}
+  tags.sta_ammo = copy_of(choice)
   ghost.tags = tags
 end, built_filter)
 
@@ -869,7 +935,7 @@ end, built_filter)
 script.on_event(defines.events.on_entity_cloned, function(e)
   add_turret(e.destination)
   local choice = e.source.valid and e.source.unit_number and storage.choices[e.source.unit_number]
-  if choice and e.destination.valid then set_choice(e.destination, choice.name, choice.quality, true) end
+  if choice and e.destination.valid then set_choice(e.destination, choice_name(choice), choice.quality, true) end
 end, built_filter)
 
 -- Check a few turrets each tick, in rotation. Never more than the whole list once per CHECK_INTERVAL.
@@ -923,7 +989,7 @@ end
 
 local refresh_panels_for -- defined below, with the panel
 
--- Pick the ammo for one turret (name nil = back to automatic). Used by the panel, copy / paste, blueprints,
+-- Pick the ammo for one turret (name nil = back to automatic, false = leave this turret alone). Used by the panel, copy / paste, blueprints,
 -- rebuilds and the remote interface, so everything they hand over is checked: only ammo this turret may
 -- fire, and a quality this game has (anything else, say a quality from another mod set's blueprint, is "normal").
 set_choice = function(turret, name, quality, remember_blocked, keep_if_rejected)
@@ -932,6 +998,7 @@ set_choice = function(turret, name, quality, remember_blocked, keep_if_rejected)
   add_turret(turret)
   local unit = turret.unit_number
   local old, new = storage.choices[unit], nil
+  if name == false then new = {off = true} end
   if type(name) == "string" then
     -- A copied pick can be temporarily blocked. Keep it if the turret can fire that ammo category.
     local item = remember_blocked and prototypes.item[name]
@@ -943,7 +1010,7 @@ set_choice = function(turret, name, quality, remember_blocked, keep_if_rejected)
   if keep_if_rejected and name ~= nil and not new then return end
   storage.choices[unit] = new
   -- a new pick takes effect at once: a request for the old one is withdrawn
-  local function key(c) return c and item_key(c.name, c.quality) or "" end
+  local function key(c) return c and (c.off and "off" or item_key(c.name, c.quality)) or "" end
   if key(old) ~= key(new) then
     cancel_request(unit)
     storage.next_upgrade[unit] = nil
@@ -963,9 +1030,70 @@ local ANCHOR = {
 
 -- choice: the turret's pick (or nil); usable: whether the mod may load it right now (see service).
 local function status_caption(choice, usable)
+  if choice and choice.off then return {"sta-gui.off"} end
   if choice and not usable then return {"sta-gui.blocked", "[item=" .. choice.name .. "]"} end
   if choice then return {"sta-gui.locked"} end
   return {"sta-gui.auto"}
+end
+
+-- What this turret is waiting for right now, in one line. It only looks: the reasons follow service() above, in
+-- the same order.
+local function now_caption(turret)
+  local unit = turret.unit_number
+  if is_off(unit) then return "" end
+  local function ammo(name, quality)
+    return "[item=" .. name .. (quality ~= "normal" and ",quality=" .. quality or "") .. "]"
+  end
+  -- "none in storage", and why there can still be some there
+  local function none(key, ...)
+    local text = {"sta-now." .. key, ...}
+    if cfg.leave > 0 then return {"", text, " ", {"sta-now.leave", cfg.leave}} end
+    return text
+  end
+  if turret.to_be_deconstructed() or turret.to_be_upgraded() then return {"sta-now.removing"} end
+  if turret.item_request_proxy then
+    local p = storage.pending[unit]
+    if not (p and p.proxy.valid) then return {"sta-now.other-request"} end
+    if p.remaining == 0 then return {"sta-now.taking-out"} end
+    return {"sta-now.on-its-way", p.remaining, ammo(p.name, p.quality)}
+  end
+  local platform = turret.surface.platform
+  if turret.type == "artillery-wagon" and turret.train and turret.train.speed ~= 0 then return {"sta-now.moving"} end
+  local shooting = turret.type == "ammo-turret" and turret.shooting_target ~= nil and not platform
+  if shooting and cfg.pause_while_shooting then return {"sta-now.shooting"} end
+  local inv = turret.get_inventory(AMMO_INVENTORY[turret.type])
+  if not inv or #inv == 0 then return "" end
+  local sources = supply_sources(turret)
+  if not sources then return {platform and "sta-now.no-hub" or "sta-now.no-robots"} end
+  if cfg.skip_inserter_fed and fed_by_inserter(turret) then return {"sta-now.inserter"} end
+
+  local candidates, allowed = candidates_for(turret)
+  local loaded = loaded_ammo(inv)
+  local choice = storage.choices[unit]
+  if choice and allowed[choice.name] then
+    local have = free_count(sources, choice.name, choice.quality)
+    local keep = amount_to_keep(turret, choice.name)
+    local icon = ammo(choice.name, choice.quality)
+    if loaded and (loaded.name ~= choice.name or loaded.quality ~= choice.quality) then
+      if have < keep then return none("pick-short", icon, keep, have) end
+      if storage.swap_backoff[unit] and game.tick < storage.swap_backoff[unit] then return {"sta-now.swap-failed"} end
+      return {shooting and "sta-now.swap-after-fight" or "sta-now.soon"}
+    end
+    if loaded and loaded.count >= refill_below(keep) then return {"sta-now.stocked"} end
+    if have == 0 then return none("none-of", icon) end
+    return {"sta-now.soon"}
+  end
+  if choice and loaded then return "" end -- (the line above says what happens with a blocked pick)
+  if not loaded then
+    for _, c in ipairs(candidates) do
+      if free_count(sources, c.name, c.quality) > 0 then return {"sta-now.soon"} end
+    end
+    return none("none")
+  end
+  if not ammo_score(loaded.name) then return {"sta-now.own-ammo"} end
+  if loaded.count >= refill_below(amount_to_keep(turret, loaded.name)) then return {"sta-now.stocked"} end
+  if free_count(sources, loaded.name, loaded.quality) > 0 then return {"sta-now.soon"} end
+  return none("none-of", ammo(loaded.name, loaded.quality))
 end
 
 local function close_panel(player)
@@ -999,9 +1127,14 @@ local function open_panel(player, turret)
   local usable = choice ~= nil and can_fire(turret, choice.name)
   if usable then picker.elem_value = {name = choice.name, quality = choice.quality} end
   row.add{type = "button", name = "sta_auto", caption = {"sta-gui.auto-button"}, tooltip = {"sta-gui.auto-tooltip"}}
-  local status = frame.add{type = "label", name = "sta_status", caption = status_caption(choice, usable)}
-  status.style.single_line = false
-  status.style.maximal_width = 220
+  row.add{type = "button", name = "sta_off", caption = {"sta-gui.off-button"}, tooltip = {"sta-gui.off-tooltip"}}
+  row.sta_auto.toggled = choice == nil
+  row.sta_off.toggled = is_off(turret.unit_number)
+  for _, line in ipairs({{"sta_status", status_caption(choice, usable)}, {"sta_now", now_caption(turret)}}) do
+    local label = frame.add{type = "label", name = line[1], caption = line[2]}
+    label.style.single_line = false
+    label.style.maximal_width = 300
+  end
   storage.open_turret[player.index] = turret
 end
 
@@ -1016,6 +1149,9 @@ maintain_open_panels = function(rebuild)
       close_panel(player)
     elseif rebuild then
       open_panel(player, turret)
+    else
+      local frame = player.gui.relative[PANEL]
+      if frame and frame.sta_now then frame.sta_now.caption = now_caption(turret) end
     end
   end
 end
@@ -1030,7 +1166,10 @@ local function refresh_panel(player)
   local usable = choice ~= nil and can_fire(turret, choice.name)
   local picker = frame.children[1].sta_pick
   picker.elem_value = usable and {name = choice.name, quality = choice.quality} or nil
+  frame.children[1].sta_auto.toggled = choice == nil
+  frame.children[1].sta_off.toggled = is_off(turret.unit_number)
   frame.sta_status.caption = status_caption(choice, usable)
+  frame.sta_now.caption = now_caption(turret)
 end
 
 -- Every player who has this turret's window open sees its new pick (in multiplayer that may be someone else).
@@ -1074,10 +1213,14 @@ script.on_event(defines.events.on_gui_elem_changed, function(e)
 end)
 
 script.on_event(defines.events.on_gui_click, function(e)
-  if e.element.name ~= "sta_auto" or not ours(e.element) then return end
+  local name = e.element.name
+  if (name ~= "sta_auto" and name ~= "sta_off") or not ours(e.element) then return end
   local player = game.get_player(e.player_index)
   local turret = storage.open_turret[player.index]
-  if turret and turret.valid then set_choice(turret, nil) end
+  if turret and turret.valid then
+    -- (pressing Off again switches the turret back to automatic)
+    if name == "sta_off" and not is_off(turret.unit_number) then set_choice(turret, false) else set_choice(turret, nil) end
+  end
   refresh_panel(player)
 end)
 
@@ -1086,7 +1229,7 @@ script.on_event(defines.events.on_entity_settings_pasted, function(e)
   local src, dst = e.source, e.destination
   if not (src.valid and dst.valid and AMMO_INVENTORY[src.type] and AMMO_INVENTORY[dst.type]) then return end
   local choice = storage.choices[src.unit_number]
-  if choice then set_choice(dst, choice.name, choice.quality, true) else set_choice(dst, nil) end
+  if choice then set_choice(dst, choice_name(choice), choice.quality, true) else set_choice(dst, nil) end
 end)
 
 -- Blueprints remember each turret's choice (as a tag), and placing the blueprint brings it back (on_built).
@@ -1110,7 +1253,7 @@ script.on_event(defines.events.on_player_setup_blueprint, function(e)
   for index, entity in pairs(mapping) do
     if entity.valid and entity.unit_number and storage.choices[entity.unit_number] then
       local c = storage.choices[entity.unit_number]
-      bp.set_blueprint_entity_tag(index, "sta_ammo", {name = c.name, quality = c.quality})
+      bp.set_blueprint_entity_tag(index, "sta_ammo", copy_of(c))
     end
   end
 end)
@@ -1123,6 +1266,8 @@ end)
 --   remote.call("smart-turret-ammo", "get_ammo_info", "my-ammo") -- {score, danger, allowed}
 --   remote.call("smart-turret-ammo", "set_turret_ammo", turret, "piercing-rounds-magazine", "normal") -- lock one turret
 --   remote.call("smart-turret-ammo", "set_turret_ammo", turret, nil) -- back to automatic
+--   remote.call("smart-turret-ammo", "set_turret_ammo", turret, false) -- leave this turret alone
+--   remote.call("smart-turret-ammo", "get_turret_ammo", turret) -- {name, quality}, {off = true} or nil (automatic)
 ---------------------------------------------------------------------------------------------------------
 remote.add_interface("smart-turret-ammo", {
   set_ammo_score = function(name, value)
@@ -1131,7 +1276,7 @@ remote.add_interface("smart-turret-ammo", {
     withdraw_blocked_requests()
     maintain_open_panels(true)
   end,
-  -- pick the ammo for one turret (nil name = back to automatic)
+  -- pick the ammo for one turret (nil name = back to automatic, false = off)
   -- (ammo the turret can't use right now is ignored: its current pick stays)
   set_turret_ammo = function(entity, name, quality) set_choice(entity, name, quality, false, true) end,
   get_turret_ammo = function(entity)

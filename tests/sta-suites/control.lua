@@ -26,6 +26,11 @@ local function pick_text(t)
   return c and (c.name .. "/" .. tostring(c.quality)) or "none"
 end
 
+local function pick_text_of(t)
+  local c = pick_of(t)
+  return c and (c.off and "off" or c.name .. "/" .. tostring(c.quality)) or "none"
+end
+
 local function quiet_world()
   game.forces.player.research_all_technologies()
   game.map_settings.enemy_expansion.enabled = false
@@ -130,6 +135,151 @@ function suites.settings.final()
   check("R8: the blocked pick is kept, so it comes back when unblocked", pick_text(T.blocked_pick) == "piercing-rounds-magazine/normal",
     "pick now: " .. pick_text(T.blocked_pick))
 end
+
+-- 0.2.0: "Ammo to leave in storage" (30 in this suite) ---------------------------------------------------------------
+local RED, YELLOW = "piercing-rounds-magazine", "firearm-magazine"
+suites.leave = {done = 1800}
+function suites.leave.setup()
+  local s, f = quiet_world()
+  local T = {}
+  storage.T = T
+  -- 75 red: 45 may be used, so three empty turrets take 20 + 20 + 5 (or fall back to yellow for the last)
+  T.chest = scenes.base(s, f, 200, 0, {{name = RED, count = 75}})
+  for i = 1, 3 do T["gun" .. i] = scenes.turret(s, f, 190 + i * 6, 15) end
+  -- 30 yellow: exactly what must stay
+  T.chest2 = scenes.base(s, f, 600, 0, {{name = YELLOW, count = 30}})
+  T.dry = scenes.turret(s, f, 600, 15)
+end
+function suites.leave.final()
+  local T = storage.T
+  local total = 0
+  for i = 1, 3 do local _, _, c = ammo_of(T["gun" .. i]) total = total + c end
+  check("leave: three turrets share what is above the 30 to leave", total == 45, "loaded " .. total)
+  check("leave: 30 red are left in the chest", T.chest.get_item_count(RED) == 30, "chest has " .. T.chest.get_item_count(RED))
+  check("leave: a turret stays empty rather than take the last 30", select(3, ammo_of(T.dry)) == 0 and T.chest2.get_item_count(YELLOW) == 30,
+    describe(T.dry) .. ", chest has " .. T.chest2.get_item_count(YELLOW))
+  check("leave: and has no request open", T.dry.item_request_proxy == nil, describe(T.dry))
+end
+
+-- 0.2.0: the Off button, the "what is it waiting for" line and undo, with a real test player (--test-save) ------------
+suites.panel = {done = 900}
+local function panel_of(player) return player.gui.relative.sta_panel end
+local function line(player)
+  local f = panel_of(player)
+  local c = f and f.sta_now and f.sta_now.caption
+  return type(c) == "table" and tostring(c[1]) or tostring(c)
+end
+local function off(t) local c = pick_of(t) return c ~= nil and c.off == true end
+function suites.panel.setup()
+  local s, f = quiet_world()
+  local T = {}
+  storage.T = T
+  T.chest = scenes.base(s, f, 200, 0, {{name = RED, count = 400}})
+  T.off = scenes.turret(s, f, 190, 15)
+  remote.call("smart-turret-ammo", "set_turret_ammo", T.off, false)
+  T.off_loaded = scenes.turret(s, f, 196, 15, {name = YELLOW, count = 3})
+  remote.call("smart-turret-ammo", "set_turret_ammo", T.off_loaded, false)
+  T.plain = scenes.turret(s, f, 202, 15)
+  T.ghost_tag = {202, 21}
+  T.chest.insert{name = "gun-turret", count = 1}
+  s.create_entity{name = "entity-ghost", inner_name = "gun-turret", position = T.ghost_tag, force = f, tags = {sta_ammo = {off = true}}}
+  T.fed = scenes.turret(s, f, 208, 15)
+  for _, dir in pairs({defines.direction.north, defines.direction.south}) do
+    local ins = s.create_entity{name = "inserter", position = {208.5, 16.5}, direction = dir, force = f}
+    local box, drop = T.fed.bounding_box, ins.drop_position
+    if drop.y > box.left_top.y and drop.y < box.right_bottom.y then break end
+    ins.destroy()
+  end
+  scenes.ground(s, 560, -40, 640, 40)
+  T.alone = scenes.turret(s, f, 600, 15) -- (no roboport anywhere near)
+  scenes.base(s, f, 900, 0, {}) -- robots, but no ammo at all
+  T.none = scenes.turret(s, f, 900, 15)
+end
+function suites.panel.on_tick(tick)
+  local T, s, player = storage.T, game.surfaces.nauvis, game.get_player(1)
+  local function open(t) player.opened = nil player.teleport({t.position.x, t.position.y + 4}) player.opened = t return line(player) end
+  local function click(name)
+    remote.call("sta-test-driver", "click", 1, panel_of(player).children[1][name])
+  end
+  if tick == 2 then
+    player.set_controller{type = defines.controllers.god}
+    player.teleport({200, 10}, s)
+    -- a picked turret mined here, long before another is built and mined on the same spot (see tick 400)
+    local t = scenes.turret(s, player.force, 202, 24)
+    remote.call("smart-turret-ammo", "set_turret_ammo", t, RED)
+    player.mine_entity(t, true)
+  elseif tick == 62 then
+    local p = T.plain.item_request_proxy
+    if p then local seen = open(T.plain) check("panel: ammo on its way is shown", seen == "sta-now.on-its-way", seen)
+    else check("panel: ammo on its way is shown", T.plain.get_item_count(RED) > 0, "(already delivered)") end
+  elseif tick == 400 then
+    for _, c in ipairs({{"alone", "sta-now.no-robots"}, {"none", "sta-now.none"}, {"fed", "sta-now.inserter"}, {"plain", "sta-now.stocked"}, {"off", ""}}) do
+      local seen = open(T[c[1]])
+      check("panel: a turret says what it is waiting for (" .. c[1] .. ")", seen == c[2], seen)
+    end
+    local row = panel_of(player).children[1]
+    check("panel: a switched-off turret shows Off pressed", row.sta_off.toggled and not row.sta_auto.toggled
+      and panel_of(player).sta_status.caption[1] == "sta-gui.off", serpent.line(panel_of(player).sta_status.caption))
+    check("off: an empty turret stays empty", select(3, ammo_of(T.off)) == 0 and not T.off.item_request_proxy, describe(T.off))
+    check("off: a low turret keeps its 3 yellow", select(3, ammo_of(T.off_loaded)) == 3 and not T.off_loaded.item_request_proxy, describe(T.off_loaded))
+    local built = built_at(s, T.ghost_tag[1], T.ghost_tag[2])
+    check("off: a blueprint's turret is built switched off and stays empty", built and off(built) and select(3, ammo_of(built)) == 0, describe(built))
+
+    -- copy / paste and the buttons
+    local a, b = scenes.turret(s, player.force, 214, 15), scenes.turret(s, player.force, 220, 15)
+    T.a, T.b = a, b
+    b.copy_settings(T.off, player)
+    check("off: pasting a turret's settings copies it", off(b), pick_text_of(b))
+    open(a)
+    click("sta_off")
+    check("off: the Off button switches a turret off", off(a) and panel_of(player).children[1].sta_off.toggled, pick_text_of(a))
+    click("sta_off")
+    check("off: pressing it again goes back to automatic", pick_of(a) == nil and panel_of(player).children[1].sta_auto.toggled, pick_text_of(a))
+    remote.call("smart-turret-ammo", "set_turret_ammo", a, RED)
+    click("sta_off")
+    click("sta_auto")
+    check("off: the Auto button switches it back on", pick_of(a) == nil, pick_text_of(a))
+    player.opened = nil
+
+    -- undo: mined by hand with a pick, switched off, and with neither (after an earlier pick on the same spot)
+    T.chest.insert{name = "gun-turret", count = 10}
+    local function mined(x, name, quality)
+      local t = scenes.turret(s, player.force, x, 24)
+      if name ~= nil then remote.call("smart-turret-ammo", "set_turret_ammo", t, name, quality) end
+      player.mine_entity(t, true)
+    end
+    local function undone(x)
+      player.undo_redo_stack.undo()
+      local g = s.find_entities_filtered{name = "entity-ghost", position = {x, 24}, radius = 0.5}[1]
+      return g and g.tags and g.tags.sta_ammo, g
+    end
+    player.clear_cursor()
+    mined(190, RED, "uncommon")
+    local tag = undone(190)
+    check("X1 undo: a mined turret's ghost has its picked ammo and quality", tag and tag.name == RED and tag.quality == "uncommon", serpent.line(tag))
+    mined(196, false)
+    tag = undone(196)
+    check("X1 undo: a mined turret that was switched off is still off", tag and tag.off, serpent.line(tag))
+    mined(202, nil)
+    local g
+    tag, g = undone(202)
+    check("X1 undo: a later turret without a pick doesn't get the earlier one's", g ~= nil and tag == nil, serpent.line(tag))
+    -- mined by robots after a deconstruction order, then undone
+    T.robots = scenes.turret(s, player.force, 208, 24)
+    remote.call("smart-turret-ammo", "set_turret_ammo", T.robots, YELLOW)
+    T.robots.order_deconstruction(player.force, player)
+  elseif tick == 700 then
+    check("X1 undo: the robots took the turret", not T.robots.valid, tostring(T.robots.valid))
+    player.undo_redo_stack.undo()
+    local g = s.find_entities_filtered{name = "entity-ghost", position = {208, 24}, radius = 0.5}[1]
+    local tag = g and g.tags and g.tags.sta_ammo
+    check("X1 undo: also when robots mined it", tag and tag.name == YELLOW, serpent.line(tag))
+    local first, second = built_at(s, 190, 24), built_at(s, 196, 24)
+    check("X1 undo: the rebuilt turret has its pick", first and pick_text_of(first) == RED .. "/uncommon", pick_text_of(first))
+    check("X1 undo: and the switched-off one is off and empty", second and off(second) and select(3, ammo_of(second)) == 0, describe(second))
+  end
+end
+function suites.panel.final() end
 
 -- R1 -------------------------------------------------------------------------------------------------------------
 suites.badpicks = {done = 1800}
@@ -330,6 +480,7 @@ if S and S.upgrade then
 elseif S then
   script.on_init(function() S.setup() end)
   script.on_event(defines.events.on_tick, function(e)
+    if S.on_tick then S.on_tick(e.tick) end
     if e.tick ~= S.done then return end
     S.final()
     print("STA DONE failures=" .. (storage.failed or 0))

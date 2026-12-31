@@ -6,6 +6,8 @@ Gun, rocket, railgun and artillery turrets - and artillery wagons - keep themsel
 - **Never left low:** an empty turret takes the best ammo there is a refill's worth of, and a low turret whose ammo has run out swaps to another ammo with a full load to spare.
 - **Shares scarce ammo:** no turret asks for ammo another turret is already waiting for, and a request that can't be finished is given up, so none sits empty while other ammo is in storage.
 - **Pick the ammo yourself:** open a turret and use the **Auto-load ammo** panel beside its window. The picker only shows ammo that turret can fire (with quality). **Auto (best)** goes back to automatic. Copy / paste settings copies the choice, and blueprints, quality upgrades and rebuilt turrets remember it.
+- **Switch one turret off:** the **Off** button leaves that turret alone.
+- **See what it is waiting for:** the panel says if ammo is on its way, no robots reach the turret, an inserter feeds it, or there is none in storage.
 
 ## Works with other mods
 - Any modded ammo turret or artillery is handled automatically.
@@ -18,6 +20,7 @@ Gun, rocket, railgun and artillery turrets - and artillery wagons - keep themsel
 |---|---|
 | Ammo to keep in each turret (capped at one stack) | 20 |
 | Refill when below (% of the amount kept) | 40 |
+| Ammo to leave in storage (of each kind and quality) | 0 |
 | Swap worse ammo for better ammo | on |
 | Pause requests while a turret is shooting | off |
 | Skip turrets fed by inserters | on |

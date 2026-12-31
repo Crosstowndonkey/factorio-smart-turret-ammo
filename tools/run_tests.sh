@@ -5,6 +5,8 @@
 #   gui       exercises the relative turret panel headless, with a god-controller test player
 #   baseonly  the base game alone: no Space Age, no Quality mod (tests/sta-suites, QA 2026-11-25 C1)
 #   settings  map settings changed from their defaults by tests/sta-suites/settings-updates.lua (R11, R8)
+#   leave     "Ammo to leave in storage" set to 30 (0.2.0)
+#   panel     the Off button, the line that says what a turret waits for, and undo, with a test player (0.2.0)
 #   badpicks  picks with a quality the game doesn't have (R1) - kept apart: a crash ends only this suite
 #   removed   a save with a turret picked to an ammo mod's ammo, loaded again without that mod (R2): two phases
 #   upgrade   a save made by release 0.1.1 (git a87763d) in the middle of the action - open requests, half-done swaps,
@@ -30,8 +32,27 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FACTORIO="${FACTORIO:-/mnt/GamingSSD/SteamLibrary/steamapps/common/Factorio/bin/x64/factorio}"
 SUITES=()
 for a in "$@"; do if [ -f "$a" ]; then FACTORIO="$a"; else SUITES+=("$a"); fi; done
-[ ${#SUITES[@]} -eq 0 ] && SUITES=(main gui baseonly settings badpicks removed upgrade upgrade010)
+[ ${#SUITES[@]} -eq 0 ] && SUITES=(main gui baseonly settings leave panel badpicks removed upgrade upgrade010)
 STA_SRC="${STA_SRC:-$ROOT/smart-turret-ammo}"
+
+# More than one suite: run each in its own copy of this script (its own throwaway folder), at most four at a time,
+# and print their output in order.
+if [ ${#SUITES[@]} -gt 1 ]; then
+  OUT="$(mktemp -d)"; trap 'rm -rf "$OUT"' EXIT
+  for suite in "${SUITES[@]}"; do
+    while [ "$(jobs -rp | wc -l)" -ge 4 ]; do wait -n || true; done
+    ( if "$0" "$FACTORIO" "$suite" > "$OUT/$suite" 2>&1; then echo ok > "$OUT/$suite.ok"; fi ) &
+  done
+  wait
+  BAD=0
+  for suite in "${SUITES[@]}"; do
+    sed '/^=== .* passed, \|^=== ALL PASSED\|^=== SOME FAILED/d' "$OUT/$suite"
+    [ -f "$OUT/$suite.ok" ] || { BAD=1; echo "=== $suite FAILED"; }
+  done
+  echo "=== $(cat "${SUITES[@]/#/$OUT/}" | grep -c "^STA PASS") passed, $(cat "${SUITES[@]/#/$OUT/}" | grep -c "^STA FAIL") failed"
+  [ $BAD = 0 ] && echo "=== ALL PASSED" || { echo "=== SOME FAILED"; exit 1; }
+  exit 0
+fi
 
 WORK="$(mktemp -d)"
 if [ -n "$KEEP" ]; then echo "(work folder: $WORK)"; else trap 'rm -rf "$WORK"' EXIT; fi
@@ -95,7 +116,8 @@ report() {  # report <log>...: the STA (and PROBE) lines, and any error
 # scene built (--create) and run on a headless server with the OLD version until the scene saves at tick 900
 # (game.server_save), then the server is stopped (by its PID).
 upgrade_save() {
-  local suite="$1" old="$2" om="$WORK/old-mods-$1"
+  local suite="$1" old="$2" om="$WORK/old-mods-$1" port=34297
+  [ "$suite" = upgrade010 ] && port=34298 # (the two upgrade suites can run at the same time)
   rm -rf "$om"; mkdir -p "$om"
   if [[ "$old" == *.zip ]]; then ln -s "$old" "$om/$(basename "$old")"; else ln -s "$old" "$om/smart-turret-ammo"; fi
   ln -s "$WORK/mods/sta-suites" "$om/sta-suites"
@@ -107,7 +129,7 @@ upgrade_save() {
     --map-gen-settings "$ROOT/tests/map-gen-settings.json" > "$WORK/$suite-create.log" 2>&1 || return 1
   printf '{"name":"sta-upgrade","description":"","tags":[],"max_players":0,"visibility":{"public":false,"lan":false},"require_user_verification":false,"auto_pause":false,"autosave_interval":0,"non_blocking_saving":false,"game_password":""}' > "$WORK/server.json"
   "$FACTORIO" -c "$WORK/config.ini" --mod-directory "$om" --start-server "$WORK/$suite-old.zip" \
-    --server-settings "$WORK/server.json" --port 34297 < /dev/null > "$WORK/$suite-server.log" 2>&1 &
+    --server-settings "$WORK/server.json" --port "$port" < /dev/null > "$WORK/$suite-server.log" 2>&1 &
   local pid=$! waited=0
   # the server runs in real time: tick 900 is ~15 s after it starts; give it 120 s
   while [ $waited -lt 120 ] && kill -0 $pid 2>/dev/null; do
@@ -128,6 +150,17 @@ for suite in "${SUITES[@]}"; do
     main) mod_list $SA smart-turret-ammo sta-fake-content sta-suites sta-tests; ticks=6100 ;;
     gui) mod_list $SA smart-turret-ammo sta-fake-content sta-suites sta-tests; ticks=135 ;;
     baseonly) mod_list base smart-turret-ammo sta-suites ;;
+    leave) mod_list $SA smart-turret-ammo sta-suites ;;
+    panel) mod_list $SA smart-turret-ammo sta-suites; ticks=910
+      # (Lua can't press a button: a test copy of the mod lets the suite call the real click handler)
+      \rm -f "$WORK/mods/smart-turret-ammo"; cp -R "$STA_SRC" "$WORK/mods/smart-turret-ammo"
+      cat >> "$WORK/mods/smart-turret-ammo/control.lua" <<'LUA'
+
+remote.add_interface("sta-test-driver", {click = function(player_index, element)
+  script.get_event_handler(defines.events.on_gui_click){player_index = player_index, element = element}
+end})
+LUA
+      ;;
     settings) mod_list $SA smart-turret-ammo sta-fake-content sta-suites ;;
     badpicks) mod_list $SA smart-turret-ammo sta-suites ;;
     removed) mod_list $SA smart-turret-ammo sta-removed-ammo sta-suites; ticks=700 ;;
@@ -152,7 +185,7 @@ for suite in "${SUITES[@]}"; do
         grep -q "^STA DONE" "$log" || { echo "STA FAIL $suite: the run ended before its checks (a crash? see the error above)"; FAILS=$((FAILS + 1)); }
       fi
       continue ;;
-    *) echo "STA FAIL unknown suite '$suite' (main gui baseonly settings badpicks removed upgrade upgrade010)"; FAILED=1; FAILS=$((FAILS + 1)); continue ;;
+    *) echo "STA FAIL unknown suite '$suite' (main gui baseonly settings leave panel badpicks removed upgrade upgrade010)"; FAILED=1; FAILS=$((FAILS + 1)); continue ;;
   esac
   log="$WORK/$suite.log"
   if ! run --create "$WORK/$suite.zip" --map-gen-settings "$ROOT/tests/map-gen-settings.json" > "$WORK/$suite-create.log" 2>&1; then
@@ -161,14 +194,17 @@ for suite in "${SUITES[@]}"; do
   fi
   # removed, phase 2: the same save, with the ammo mod gone
   [ "$suite" = removed ] && mod_list $SA smart-turret-ammo sta-suites
-  if [ "$suite" = gui ]; then
-    run --test-save "$WORK/$suite.zip" --test-ticks "$ticks" --test-arg gui > "$log" 2>&1 || true
+  if [ "$suite" = gui ] || [ "$suite" = panel ]; then
+    run --test-save "$WORK/$suite.zip" --test-ticks "$ticks" --test-arg "$suite" > "$log" 2>&1 || true
   else
     run --benchmark "$WORK/$suite.zip" --benchmark-ticks "$ticks" --benchmark-runs 1 > "$log" 2>&1 || true
   fi
   report "$WORK/$suite-create.log" "$log"
   PASSES=$((PASSES + $(grep -c "^STA PASS" "$log" || true)))
   FAILS=$((FAILS + $(grep -c "^STA FAIL" "$log" || true)))
+  if grep -q "^STA DONE" "$log" && ! grep -q "^STA PASS" "$log"; then
+    echo "STA FAIL $suite: it finished without running a single check"; FAILED=1; FAILS=$((FAILS + 1))
+  fi
   if ! grep -q "^STA DONE failures=0" "$log"; then
     FAILED=1
     if ! grep -q "^STA DONE" "$log"; then
